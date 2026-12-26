@@ -834,14 +834,14 @@ class RouterSession(BaseSession):
                 self._router.process(self, msg)
 
     # noinspection PyUnusedLocal
-    def onClose(self, wasClean):
+    def onClose(self, wasClean, details=None):
         """
         Implements :func:`autobahn.wamp.interfaces.ITransportHandler.onClose`
         """
         self.log.debug("{klass}.onClose(was_clean={was_clean})", klass=self.__class__.__name__, was_clean=wasClean)
 
-        # publish final serializer stats for WAMP client connection being closed
-        if self._service_session:
+        # publish final serializer stats for WAMP client connection being closed (the MQTT bridge has none)
+        if self._service_session and getattr(self._transport, "_serializer", None):
             session_info_short = {
                 "session": self._session_id,
                 "realm": self._realm,
@@ -849,8 +849,6 @@ class RouterSession(BaseSession):
                 "authrole": self._authrole,
             }
 
-            assert self._transport is not None
-            assert self._transport._serializer is not None
             session_stats = self._transport._serializer.stats()
             session_stats["first"] = False
             session_stats["last"] = True
@@ -866,7 +864,7 @@ class RouterSession(BaseSession):
         # fire callback and close the transport
         if self._session_id:
             try:
-                self.onLeave(CloseDetails())
+                self.onLeave(details or CloseDetails())
             except Exception:
                 self.log.failure("Exception raised in onLeave callback")
                 self.log.warn("{tb}".format(tb=Failure().getTraceback()))
@@ -903,6 +901,20 @@ class RouterSession(BaseSession):
             self._goodbye_sent = True
         else:
             raise SessionNotReady("Already requested to close the session")
+
+    def kill(self, reason=None, message=None):
+        """
+        Cut off the session right now, as if the connection was lost: it is removed from the router
+        before this returns, and the connection is dropped. The client does not get a GOODBYE.
+        """
+        transport = self._transport
+        self.onClose(False, CloseDetails(reason or "wamp.close.killed", message))
+
+        # nothing which is still received is processed
+        self._opening = "aborted"
+        self._service_session = None
+        if transport is not None:
+            drop_connection(transport)
 
     def _abort_opening(self, reason: str, msg: Optional[str] = None):
         """
