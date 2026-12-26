@@ -26,6 +26,7 @@ from crossbar._util import hlflag, hlid, hltype
 from crossbar.common.authrole import AUTHROLE_TRUSTED, is_rlink_session
 from crossbar.router import NotAttached, RouterOptions
 from crossbar.router.observation import UriObservationMap
+from crossbar.router.role import TooManyPendingAuthorizations
 
 __all__ = ("Broker",)
 
@@ -775,7 +776,8 @@ class Broker(object):
                 different from the call to authorize succeed, but the
                 authorization being denied)
                 """
-                self.log.failure("Authorization failed", failure=err)
+                if not err.check(TooManyPendingAuthorizations):
+                    self.log.failure("Authorization failed", failure=err)
                 if publish.acknowledge:
                     if self._router.is_traced:
                         publish.correlation_is_last = False
@@ -1050,7 +1052,8 @@ class Broker(object):
             different from the call to authorize succeed, but the
             authorization being denied)
             """
-            self.log.failure("Authorization of 'subscribe' for '{uri}' failed", uri=subscribe.topic, failure=err)
+            if not err.check(TooManyPendingAuthorizations):
+                self.log.failure("Authorization of 'subscribe' for '{uri}' failed", uri=subscribe.topic, failure=err)
             reply = message.Error(
                 message.Subscribe.MESSAGE_TYPE,
                 subscribe.request,

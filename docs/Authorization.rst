@@ -287,6 +287,20 @@ giving the URI of the custom authorization function to call.
 Example
 -------
 
+Requests of a session wait until the authorizer has answered. At most 100
+requests of one session can wait, and more are rejected with the error
+``wamp.error.authorization_failed``. A client which sends many requests at once
+(e.g. subscribes to hundreds of topics when it starts) may need a higher limit,
+which is set with ``max_pending_authorizations`` of the role:
+
+.. code:: javascript
+
+    {
+        "name": "app",
+        "authorizer": "com.example.authorize",
+        "max_pending_authorizations": 500
+    }
+
 Here is a Python based custom authorizer:
 
 .. code:: python

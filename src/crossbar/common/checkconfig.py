@@ -3590,6 +3590,15 @@ def check_router_realm_role(personality, role):
             "invalid dynamic authorizer URI '{}' in role permissions".format(auth_uri),
         )
 
+    if "max_pending_authorizations" in role:
+        limit = role["max_pending_authorizations"]
+        if "authorizer" not in role:
+            raise InvalidConfigException("'max_pending_authorizations' in role requires an 'authorizer'")
+        if type(limit) is not int or limit < 1:
+            raise InvalidConfigException(
+                "'max_pending_authorizations' in role must be an integer > 0 ({} encountered)".format(limit)
+            )
+
     # 'static' permissions
     if "permissions" in role:
         permissions = role["permissions"]
