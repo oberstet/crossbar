@@ -384,13 +384,29 @@ class RouterRoleStaticAuth(RouterRole):
         return authorization
 
 
+class TooManyPendingAuthorizations(ApplicationError):
+    """
+    A session has too many requests waiting for the dynamic authorizer.
+    """
+
+    def __init__(self, limit):
+        ApplicationError.__init__(
+            self,
+            ApplicationError.AUTHORIZATION_FAILED,
+            "too many requests of this session are waiting for authorization (limit is {})".format(limit),
+        )
+
+
 class RouterRoleDynamicAuth(RouterRole):
     """
     A role on a router realm that is authorized by calling (via WAMP RPC)
     an authorizer function provided by the app.
     """
 
-    def __init__(self, router, uri, authorizer):
+    # default for how many requests of one session can wait for the authorizer
+    MAX_PENDING_AUTHORIZATIONS = 100
+
+    def __init__(self, router, uri, authorizer, max_pending=MAX_PENDING_AUTHORIZATIONS):
         """
 
         :param router: The router to which to add the role
@@ -399,8 +415,14 @@ class RouterRoleDynamicAuth(RouterRole):
         :type id: unicode
         :param authorizer: The dynamic authorizer configuration.
         :type authorizer: dict
+        :param max_pending: How many requests of one session can wait for the authorizer.
+        :type max_pending: int
         """
         RouterRole.__init__(self, router, uri)
+        self._max_pending = max_pending
+
+        # number of requests waiting for the authorizer, by session
+        self._pending = {}
 
         # the URI (identifying name) of the authorizer
         self._uri = uri
@@ -432,6 +454,10 @@ class RouterRoleDynamicAuth(RouterRole):
 
         :return: bool -- Flag indicating whether session is authorized or not.
         """
+        pending = self._pending.get(session, 0)
+        if pending >= self._max_pending:
+            raise TooManyPendingAuthorizations(self._max_pending)
+
         session_details = getattr(session, "_session_details", None)
         if session_details is None:
             # this happens for "embedded" sessions -- perhaps we
@@ -465,6 +491,15 @@ class RouterRoleDynamicAuth(RouterRole):
         )
 
         d = self._session.call(self._authorizer, details, uri, action, options)
+
+        self._pending[session] = pending + 1
+        if pending + 1 == self._max_pending:
+            self.log.warn(
+                "session {session_id} has {pending} requests waiting for authorizer {authorizer}: more are rejected",
+                session_id=session._session_id,
+                pending=pending + 1,
+                authorizer=self._authorizer,
+            )
 
         # we could do backwards-compatibility for clients that didn't
         # yet add the 5th "options" argument to their authorizers like
@@ -528,6 +563,14 @@ class RouterRoleDynamicAuth(RouterRole):
             )
 
         d.addCallback(sanity_check)
+
+        def done(result):
+            self._pending[session] -= 1
+            if not self._pending[session]:
+                del self._pending[session]
+            return result
+
+        d.addBoth(done)
         return d
 
 

@@ -27,6 +27,7 @@ from crossbar.common.authrole import AUTHROLE_RLINK, AUTHROLE_TRUSTED, is_rlink_
 from crossbar.common.error import ERROR_NETWORK_FAILURE, LINK_LOST_DURING_CALL
 from crossbar.router import NotAttached, RouterOptions
 from crossbar.router.observation import UriObservationMap
+from crossbar.router.role import TooManyPendingAuthorizations
 
 __all__ = ("Dealer",)
 
@@ -626,7 +627,8 @@ class Dealer(object):
             different from the call to authorize succeed, but the
             authorization being denied)
             """
-            self.log.failure("Authorization of 'register' for '{uri}' failed", uri=register.procedure, failure=err)
+            if not err.check(TooManyPendingAuthorizations):
+                self.log.failure("Authorization of 'register' for '{uri}' failed", uri=register.procedure, failure=err)
             reply = message.Error(
                 message.Register.MESSAGE_TYPE,
                 register.request,
@@ -948,7 +950,8 @@ class Dealer(object):
             different from the call to authorize succeed, but the
             authorization being denied)
             """
-            self.log.failure("Authorization of 'call' for '{uri}' failed", uri=call.procedure, failure=err)
+            if not err.check(TooManyPendingAuthorizations):
+                self.log.failure("Authorization of 'call' for '{uri}' failed", uri=call.procedure, failure=err)
             reply = message.Error(
                 message.Call.MESSAGE_TYPE,
                 call.request,

@@ -574,6 +574,16 @@ class Router(object):
 
             d.addCallback(get_rlink_authorization)
 
+        # the session might have been closed while the authorizer was running
+        session_id = session._session_id
+
+        def check_session(authorization):
+            if session._session_id != session_id:
+                return dict(authorization, allow=False)
+            return authorization
+
+        d.addCallback(check_session)
+
         return d
 
     def validate(
@@ -867,7 +877,12 @@ class RouterFactory(object):
         if "permissions" in config:
             role = RouterRoleStaticAuth(router, uri, config["permissions"])
         elif "authorizer" in config:
-            role = RouterRoleDynamicAuth(router, uri, config["authorizer"])
+            role = RouterRoleDynamicAuth(
+                router,
+                uri,
+                config["authorizer"],
+                config.get("max_pending_authorizations", RouterRoleDynamicAuth.MAX_PENDING_AUTHORIZATIONS),
+            )
         else:
             allow_by_default = config.get("allow-by-default", False)
             role = RouterRole(router, uri, allow_by_default=allow_by_default)
