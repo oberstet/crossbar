@@ -8,14 +8,17 @@
 from unittest import mock
 
 from autobahn.wamp import message
+from autobahn.wamp.exception import ApplicationError
 from autobahn.wamp.role import RoleCalleeFeatures, RoleCallerFeatures, RolePublisherFeatures, RoleSubscriberFeatures
 from autobahn.wamp.types import TransportDetails
 from twisted.internet import reactor
+from twisted.internet.defer import Deferred
 from twisted.internet.task import Clock
 from twisted.trial import unittest
 
+from crossbar.common.checkconfig import InvalidConfigException, check_router_realm_role
 from crossbar.router.protocol import WampRawSocketServerProtocol
-from crossbar.router.role import RouterRoleStaticAuth
+from crossbar.router.role import RouterRoleDynamicAuth, RouterRoleStaticAuth
 from crossbar.router.session import RouterSession
 from crossbar.router.test.helpers import RouterRealmContainer, add_realm_to_router, make_router
 from crossbar.worker.proxy import ProxyBackendSession
@@ -156,3 +159,99 @@ class TestKill(RemoteSessions, unittest.TestCase):
             self.assertEqual(frontend.transport.transport.abortConnection.called, not left)
             frontend.transport.send.assert_not_called()
             frontend._abort_opening.assert_not_called()
+
+
+class TestPendingAuthorizations(RemoteSessions, unittest.TestCase):
+    """
+    The number of requests of a session which wait for a dynamic authorizer is limited.
+    """
+
+    def setUp(self):
+        RemoteSessions.setUp(self)
+        self.calls = []
+
+        def authorize(*args):
+            self.calls.append(Deferred())
+            return self.calls[-1]
+
+        self.successResultOf(self.service.register(authorize, "com.example.authorize"))
+
+    def _role(self, name, *args):
+        self.router.add_role(RouterRoleDynamicAuth(self.router, name, "com.example.authorize", *args))
+        return self._join(role=name)
+
+    def _errors(self, session):
+        return [(msg.request, msg.error) for msg in self._sent(session) if isinstance(msg, message.Error)]
+
+    def test_limit(self):
+        for session, limit in [(self._role("dyn1"), 100), (self._role("dyn2", 7), 7)]:
+            self.calls.clear()
+            for n in range(1, limit + 6):
+                session.onMessage(message.Subscribe(n, "com.example.x{}".format(n)))
+            self.assertEqual(len(self.calls), limit)
+            rejected = [(n, "wamp.error.authorization_failed") for n in range(limit + 1, limit + 6)]
+            self.assertEqual(self._errors(session), rejected)
+
+            # other sessions have their own limit
+            other = self._join(role=session._authrole)
+            other.onMessage(message.Subscribe(1, "com.example.x"))
+            self.assertEqual(len(self.calls), limit + 1)
+
+            # there is room again, as soon as the authorizer has answered
+            self.calls[0].callback(True)
+            self.calls[1].errback(ApplicationError("com.example.error"))
+            self.flushLoggedErrors()
+            for n in range(1001, 1004):
+                session.onMessage(message.Subscribe(n, "com.example.x"))
+            self.assertEqual(len(self.calls), limit + 3)
+            self.assertEqual(self._errors(session)[-1][0], 1003)
+            for call in self.calls[2:]:
+                call.callback(True)
+            self.assertEqual(self.router._roles[session._authrole]._pending, {})
+
+    def test_all_actions(self):
+        session = self._role("dyn", 1)
+        session.onMessage(message.Subscribe(1, "com.example.x"))
+        session.onMessage(message.Subscribe(2, "com.example.x"))
+        session.onMessage(message.Publish(3, "com.example.x", acknowledge=True))
+        session.onMessage(message.Register(4, "com.example.y"))
+        self.successResultOf(self.service.register(lambda: None, "com.example.z"))
+        session.onMessage(message.Call(5, "com.example.z"))
+        self.assertEqual([request for request, _ in self._errors(session)], [2, 3, 4, 5])
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.flushLoggedErrors(), [])
+
+    def test_killed_while_waiting(self):
+        """
+        A request does not have any effect if the session is gone when the authorizer answers.
+        """
+        session = self._role("dyn")
+        published, called = [], []
+        self.successResultOf(self.service.subscribe(lambda: published.append(1), "com.example.x"))
+        self.successResultOf(self.service.register(lambda: called.append(1), "com.example.z"))
+        for msg in [
+            message.Subscribe(1, "com.example.new"),
+            message.Register(2, "com.example.new"),
+            message.Publish(3, "com.example.x"),
+            message.Call(4, "com.example.z"),
+        ]:
+            session.onMessage(msg)
+        session.kill()
+        for call in self.calls:
+            call.callback(True)
+        self.clock.advance(1)
+        self.assertEqual((len(self.calls), published, called), (4, [], []))
+        self.assertIsNone(self.router._broker._subscription_map.get_observation("com.example.new"))
+        self.assertIsNone(self.router._dealer._registration_map.get_observation("com.example.new"))
+        self.assertEqual(self.flushLoggedErrors(), [])
+
+    def test_config(self):
+        role = {"name": "user", "authorizer": "com.example.authorize"}
+        check_router_realm_role(None, dict(role, max_pending_authorizations=1))
+        for value in [0, -1, "100", True]:
+            self.assertRaises(
+                InvalidConfigException, check_router_realm_role, None, dict(role, max_pending_authorizations=value)
+            )
+        self.assertRaises(
+            InvalidConfigException, check_router_realm_role, None, {"name": "user", "max_pending_authorizations": 1}
+        )
