@@ -22,6 +22,7 @@ from crossbar._util import hlid, hltype
 from crossbar.common.authrole import AUTHROLE_TRUSTED
 from crossbar.router.observation import is_protected_uri
 from crossbar.router.router import Router
+from crossbar.router.session import RouterSession
 
 __all__ = ("RouterServiceAgent",)
 
@@ -432,18 +433,44 @@ class RouterServiceAgent(ApplicationSession):
 
         return flushed
 
+    def _kill(self, session, reason, message):
+        if isinstance(session, RouterSession):
+            session.kill(reason=reason, message=message)
+        else:
+            # a component which runs embedded in the router: there is no connection to cut
+            session.leave(reason=reason, message=message)
+
+    def _kill_all(self, sessions, reason, message, details):
+        killed = []
+        # sessions are removed from the router while killing them
+        for session in list(sessions):
+            session_id = session._session_id
+            if session_id is None or (details and details.caller == session_id):
+                continue
+            if is_restricted_session(session):
+                self.log.warn("skip killing of restricted session {session_id}", session_id=session_id)
+                continue
+            try:
+                self._kill(session, reason, message)
+            except Exception:
+                self.log.failure("failed to kill session {session_id}", session_id=session_id)
+            else:
+                killed.append(session_id)
+        return killed
+
     @wamp.register("wamp.session.kill")
     def session_kill(self, session_id, reason=None, message=None, details=None):
         """
-        Forcefully kill a session.
+        Forcefully kill a session: it is cut off right now, and does not get a GOODBYE. A session can
+        not kill itself.
 
         :param session_id: The WAMP session ID of the session to kill.
         :type session_id: int
 
-        :param reason: A reason URI provided to the killed session.
+        :param reason: A reason URI for closing the session. The killed session does not get it.
         :type reason: str or None
 
-        :param message: A message provided to the killed session.
+        :param message: A message for closing the session. The killed session does not get it.
         :type message: str or None
         """
         assert isinstance(session_id, int)
@@ -451,10 +478,10 @@ class RouterServiceAgent(ApplicationSession):
         assert message is None or isinstance(message, str)
         assert details is None or isinstance(details, CallDetails)
 
-        if session_id in self._router._session_id_to_session:
+        if session_id in self._router._session_id_to_session and not (details and details.caller == session_id):
             session = self._router._session_id_to_session[session_id]
             if not is_restricted_session(session):
-                session.leave(reason=reason, message=message)
+                self._kill(session, reason, message)
                 return
             else:
                 self.log.warn(
@@ -469,15 +496,15 @@ class RouterServiceAgent(ApplicationSession):
     @wamp.register("wamp.session.kill_by_authid")
     def session_kill_by_authid(self, authid, reason=None, message=None, details=None):
         """
-        Forcefully kill all sessions with given authid.
+        Forcefully kill all sessions with given authid, except the session of the caller.
 
         :param authid: The WAMP authid of the sessions to kill.
         :type authid: str
 
-        :param reason: A reason URI provided to the killed session(s).
+        :param reason: A reason URI for closing the session(s). The killed session(s) do not get it.
         :type reason: str or None
 
-        :param message: A message provided to the killed session(s).
+        :param message: A message for closing the session(s). The killed session(s) do not get it.
         :type message: str or None
         """
         assert isinstance(authid, str)
@@ -485,32 +512,20 @@ class RouterServiceAgent(ApplicationSession):
         assert message is None or isinstance(message, str)
         assert details is None or isinstance(details, CallDetails)
 
-        killed = []
-        if authid in self._router._authid_to_sessions:
-            for session in self._router._authid_to_sessions[authid]:
-                if not is_restricted_session(session):
-                    killed.append(session._session_id)
-                    session.leave(reason=reason, message=message)
-                else:
-                    self.log.warn(
-                        'wamp.session.session_kill_by_authid(authid="{authid}"): skip killing of restricted session {session_id}',
-                        authid=authid,
-                        session_id=session._session_id,
-                    )
-        return killed
+        return self._kill_all(self._router._authid_to_sessions.get(authid, []), reason, message, details)
 
     @wamp.register("wamp.session.kill_by_authrole")
     def session_kill_by_authrole(self, authrole, reason=None, message=None, details=None):
         """
-        Forcefully kill all sessions with given authrole.
+        Forcefully kill all sessions with given authrole, except the session of the caller.
 
         :param authrole: The WAMP authrole of the sessions to kill.
         :type authrole: str
 
-        :param reason: A reason URI provided to the killed session(s).
+        :param reason: A reason URI for closing the session(s). The killed session(s) do not get it.
         :type reason: str or None
 
-        :param message: A message provided to the killed session(s).
+        :param message: A message for closing the session(s). The killed session(s) do not get it.
         :type message: str or None
         """
         assert isinstance(authrole, str)
@@ -518,19 +533,7 @@ class RouterServiceAgent(ApplicationSession):
         assert message is None or isinstance(message, str)
         assert details is None or isinstance(details, CallDetails)
 
-        killed = []
-        if authrole in self._router._authrole_to_sessions:
-            for session in self._router._authrole_to_sessions[authrole]:
-                if not is_restricted_session(session):
-                    killed.append(session._session_id)
-                    session.leave(reason=reason, message=message)
-                else:
-                    self.log.warn(
-                        'wamp.session.session_kill_by_authrole(authrole="{authrole}"): skip killing of restricted session {session_id}',
-                        authrole=authrole,
-                        session_id=session._session_id,
-                    )
-        return killed
+        return self._kill_all(self._router._authrole_to_sessions.get(authrole, []), reason, message, details)
 
     @wamp.register("wamp.registration.remove_callee")
     def registration_remove_callee(self, registration_id, callee_id, reason=None, details=None):

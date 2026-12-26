@@ -78,8 +78,14 @@ Killing a Session
 
 You can forcibly disconnect a session using:
 
--  ``wamp.session.kill``: Disconnects the session, giving a provided
-   reason and message as closing details.
+-  ``wamp.session.kill``: Kills the session with the given ID.
+-  ``wamp.session.kill_by_authid``: Kills all sessions with the given authid.
+-  ``wamp.session.kill_by_authrole``: Kills all sessions with the given authrole.
+
+A killed session is cut off right away: when the call returns, the session is
+removed from the router, and its connection is dropped, as if the network
+connection was lost. The client does not get a ``GOODBYE``, and hence neither
+the ``reason`` nor the ``message``. The session of the caller is never killed.
 
 Example code for **killing a session**:
 

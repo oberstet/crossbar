@@ -437,6 +437,12 @@ class ProxyFrontendSession(object):
                 backend.join(accept.realm, authmethods=authmethods, authid=backend_authid, authextra=authextra)
 
                 def backend_joined(session, details):
+                    # the client might be gone, or was aborted in the meantime
+                    if self.transport is None:
+                        session.disconnect()
+                        result.errback(TransportLost("Proxy frontend session closed while joining the backend"))
+                        return
+
                     self.log.debug(
                         "{func} proxy backend session joined (backend_session_id={backend_session_id})",
                         backend_session_id=hlid(details.session),
@@ -991,6 +997,7 @@ class ProxyBackendSession(Session):
         self.log.debug("{func}(transport={transport})", func=hltype(self.onOpen), transport=transport)
         # instance of Frontend (frontend_session)
         self._frontend = transport._proxy_other_side
+        self._joined = False
         self._on_connect = Deferred()
         self._on_ready = Deferred()
         return Session.onOpen(self, transport)
@@ -1029,6 +1036,7 @@ class ProxyBackendSession(Session):
             authprovider=hlval(details.authprovider),
         )
 
+        self._joined = True
         if not self._on_ready.called:
             self._on_ready.callback(self)
 
@@ -1038,13 +1046,16 @@ class ProxyBackendSession(Session):
         )
         if self._frontend is not None and self._frontend.transport is not None:
             try:
-                if self._session_id:
-                    self._frontend.transport.send(message.Goodbye())
+                if self._joined:
+                    # The router has cut off the session, or is gone, unless the client has left: the
+                    # session of the client is gone too, so cut its connection. It can connect again.
+                    if self._frontend._backend_session is self:
+                        drop_connection(self._frontend.transport)
                 else:
                     self._frontend._abort_opening(message.Abort(ApplicationError.AUTHENTICATION_FAILED))
             except Exception as e:
                 self.log.info(
-                    "Backend closed, Abort/Goodbye to frontend failed: {fail}",
+                    "Backend closed, closing the frontend failed: {fail}",
                     fail=e,
                 )
         self._frontend = None
@@ -1965,7 +1976,9 @@ class ProxyController(TransportController):
             if self._backends_by_frontend[frontend] == backend:
                 # alright, the given frontend is indeed currently mapped to the given backend session: close the
                 # session and delete it
-                backend.leave(reason=leave_reason, message=leave_message)
+                # (unless the backend connection is gone already)
+                if backend.is_attached():
+                    backend.leave(reason=leave_reason, message=leave_message)
                 del self._backends_by_frontend[frontend]
                 self.log.debug(
                     "{func} unmapped frontend session {frontend_session_id} from backend session {backend_session_id}",
